@@ -108,9 +108,13 @@ export class FriendsHub extends DurableObject {
     if (!this.sql.exec("PRAGMA table_info(users)").toArray().some((c) => c.name === "removed_by")) {
       this.sql.exec("ALTER TABLE users ADD COLUMN removed_by TEXT");
     }
-    // Added later: the player left the public list.
+    // Added later: the player left the public list (no longer used: the list became opt-in).
     if (!this.sql.exec("PRAGMA table_info(users)").toArray().some((c) => c.name === "hidden")) {
       this.sql.exec("ALTER TABLE users ADD COLUMN hidden INTEGER");
+    }
+    // Added later: the player joined the public list (nobody is in it until their plugin asks).
+    if (!this.sql.exec("PRAGMA table_info(users)").toArray().some((c) => c.name === "listed")) {
+      this.sql.exec("ALTER TABLE users ADD COLUMN listed INTEGER");
     }
     // Private messages that wait for a player who is offline.
     this.sql.exec(`CREATE TABLE IF NOT EXISTS dms (id INTEGER PRIMARY KEY AUTOINCREMENT, to_auth TEXT, from_auth TEXT, name TEXT, text TEXT, at INTEGER)`);
@@ -127,7 +131,7 @@ export class FriendsHub extends DurableObject {
         removedBy: new Set(JSON.parse(u.removed_by || "[]")),
         avatar: u.avatar_hash ? { hash: u.avatar_hash, type: u.avatar_type } : null,
         lastSeen: u.last_seen ?? null,
-        hidden: !!u.hidden,
+        listed: u.listed === 1,
       });
     }
     // auth → socket of the players connected now (rebuilt after the object wakes up).
@@ -141,7 +145,7 @@ export class FriendsHub extends DurableObject {
 
   // ── Storage ──
   user(auth) {
-    if (!this.users.has(auth)) this.users.set(auth, { name: "?", friends: new Set(), declined: new Set(), removedBy: new Set(), avatar: null, lastSeen: null, hidden: false });
+    if (!this.users.has(auth)) this.users.set(auth, { name: "?", friends: new Set(), declined: new Set(), removedBy: new Set(), avatar: null, lastSeen: null, listed: false });
     return this.users.get(auth);
   }
 
@@ -149,12 +153,12 @@ export class FriendsHub extends DurableObject {
     const u = this.users.get(auth);
     if (!u) return;
     this.sql.exec(
-      `INSERT INTO users (auth, name, friends, declined, removed_by, avatar_hash, avatar_type, last_seen, hidden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (auth, name, friends, declined, removed_by, avatar_hash, avatar_type, last_seen, listed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(auth) DO UPDATE SET name = excluded.name, friends = excluded.friends, declined = excluded.declined,
          removed_by = excluded.removed_by, avatar_hash = excluded.avatar_hash, avatar_type = excluded.avatar_type, last_seen = excluded.last_seen,
-         hidden = excluded.hidden`,
+         listed = excluded.listed`,
       auth, u.name, JSON.stringify([...u.friends]), JSON.stringify([...u.declined]), JSON.stringify([...u.removedBy]),
-      u.avatar?.hash ?? null, u.avatar?.type ?? null, u.lastSeen ?? null, u.hidden ? 1 : 0
+      u.avatar?.hash ?? null, u.avatar?.type ?? null, u.lastSeen ?? null, u.listed ? 1 : 0
     );
   }
 
@@ -199,7 +203,7 @@ export class FriendsHub extends DurableObject {
     const q = str(query, 25)?.trim().toLowerCase() || "";
     const found = [];
     for (const [other, u] of this.users) {
-      if (other === auth || u.hidden || !u.lastSeen) continue;
+      if (other === auth || !u.listed || !u.lastSeen) continue;
       if (q && !u.name.toLowerCase().includes(q)) continue;
       found.push([other, u]);
     }
@@ -214,12 +218,14 @@ export class FriendsHub extends DurableObject {
     return { t: "directory", q, total: found.length, players };
   }
 
-  // The player connected now whose shared room is `roomId` with player id `id`, or null (as in server.js).
-  whoIs(roomId, id) {
+  // The player connected now whose shared room is `roomId` with player id `id`, or null. Only for
+  // someone who shares that same room (`askerAuth`), and only players with status.visible (as in server.js).
+  whoIs(askerAuth, roomId, id) {
     if (typeof roomId !== "string" || !roomId || !Number.isInteger(id)) return null;
+    if (this.online.get(askerAuth)?.deserializeAttachment()?.status?.room?.id !== roomId) return null;
     for (const [auth, ws] of this.online) {
-      const room = ws.deserializeAttachment()?.status?.room;
-      if (room?.id === roomId && room.me === id) return auth;
+      const status = ws.deserializeAttachment()?.status;
+      if (auth !== askerAuth && status?.visible && status.room?.id === roomId && status.room.me === id) return auth;
     }
     return null;
   }
@@ -418,7 +424,7 @@ export class FriendsHub extends DurableObject {
       u.removedBy = new Set(gone);
       u.friends = listed;
       u.lastSeen = Date.now();
-      if (typeof msg.listed === "boolean") u.hidden = !msg.listed;
+      if (typeof msg.listed === "boolean") u.listed = msg.listed;
       ws.serializeAttachment({ ...ws.deserializeAttachment(), auth, verifying: false, status: cleanStatus(msg.status), publicRoom: msg.publicRoom === true });
       this.online.set(auth, ws);
       this.save(auth);
@@ -492,8 +498,8 @@ export class FriendsHub extends DurableObject {
         break;
       }
       case "listing": {
-        if (typeof msg.listed === "boolean" && u.hidden !== !msg.listed) {
-          u.hidden = !msg.listed;
+        if (typeof msg.listed === "boolean" && u.listed !== msg.listed) {
+          u.listed = msg.listed;
           this.save(auth);
         }
         if (typeof msg.room === "boolean") ws.serializeAttachment({ ...ws.deserializeAttachment(), publicRoom: msg.room });
@@ -507,7 +513,7 @@ export class FriendsHub extends DurableObject {
         break;
       }
       case "whois": {
-        const found = this.whoIs(msg.room, msg.id);
+        const found = this.whoIs(auth, msg.room, msg.id);
         this.send(ws, {
           t: "whois", room: str(msg.room, 40), id: Number.isInteger(msg.id) ? msg.id : null,
           auth: found, name: found ? this.users.get(found)?.name ?? "?" : null,

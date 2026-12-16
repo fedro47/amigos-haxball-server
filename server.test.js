@@ -49,7 +49,7 @@ async function startServer(dataDir = mkdtempSync(join(tmpdir(), "hbfriends-"))) 
 }
 
 // A player connected to the server: keeps what it receives.
-async function player(server, name, { friends = [], status = { screen: "roomList", room: null }, key = null } = {}) {
+async function player(server, name, { friends = [], status = { screen: "roomList", room: null }, key = null, hello = {} } = {}) {
   key ??= await newAuthKey();
   const ws = new WebSocket(server.url);
   const inbox = [];
@@ -57,7 +57,7 @@ async function player(server, name, { friends = [], status = { screen: "roomList
     const msg = JSON.parse(e.data);
     if (msg.t === "challenge") {
       const s = await signWithAuthKey(key, "hbfriends:" + msg.nonce);
-      ws.send(JSON.stringify({ t: "hello", x: s.x, y: s.y, signature: s.signature, name, friends, status }));
+      ws.send(JSON.stringify({ t: "hello", x: s.x, y: s.y, signature: s.signature, name, friends, status, ...hello }));
       return;
     }
     inbox.push(msg);
@@ -417,27 +417,32 @@ test("friendships, requests and avatars survive a server restart", { skip: !!EXT
   }
 });
 
-test("public list: everyone who used the plugin, unless they leave it", async (t) => {
+test("public list: only the players who join it", async (t) => {
   const server = await startServer();
   t.after(() => server.stop());
   const room = { name: "Futsal x4", id: "room42", players: 5, maxPlayers: 8, password: false };
-  const nina = await player(server, "Nina", { status: { screen: "game", room } });
+  const nina = await player(server, "Nina", { status: { screen: "game", room }, hello: { listed: true } });
   const omar = await player(server, "Omar");
-  const pia = await player(server, "Pia");
+  const old = await player(server, "Viejo"); // an older plugin: never says `listed`
+  const pia = await player(server, "Pia", { hello: { listed: true } });
   await pia.close(); // offline: still listed, after the ones online
 
   omar.send({ t: "directory" });
   let list = await omar.next((m) => m.t === "directory");
-  const mine = (l) => l.players.filter((p) => [nina.auth, pia.auth, omar.auth].includes(p.auth));
-  assert.deepEqual(mine(list).map((p) => [p.name, p.online]), [["Nina", true], ["Pia", false]], "online first, without yourself");
+  const mine = (l) => l.players.filter((p) => [nina.auth, pia.auth, omar.auth, old.auth].includes(p.auth));
+  assert.deepEqual(mine(list).map((p) => [p.name, p.online]), [["Nina", true], ["Pia", false]], "only who joined, online first");
   assert.equal(mine(list)[0].room, null, "the room is not public unless the player says so");
   assert.equal(typeof mine(list)[1].lastSeen, "number");
 
-  // Nina shows her room; Pia comes back and leaves the list.
+  // Nina shows her room; Pia comes back and leaves the list; Omar joins it.
   nina.send({ t: "listing", room: true });
   const pia2 = await player(server, "Pia", { key: pia.key });
   pia2.send({ t: "listing", listed: false });
+  omar.send({ t: "listing", listed: true });
   await sleep(2100); // one request every 2 s
+  nina.send({ t: "directory" });
+  list = await nina.next((m) => m.t === "directory");
+  assert.deepEqual(mine(list).map((p) => p.name).sort(), ["Omar"]);
   omar.send({ t: "directory" });
   list = await omar.next((m) => m.t === "directory");
   assert.deepEqual(mine(list).map((p) => p.name), ["Nina"]);
@@ -452,29 +457,34 @@ test("public list: everyone who used the plugin, unless they leave it", async (t
   list = await omar.next((m) => m.t === "directory");
   assert.deepEqual(list.players.map((p) => p.name), ["Nina"]);
 
-  // Leaving the list is kept between connections; hello can bring the player back.
+  // Leaving the list is kept between connections.
   await pia2.close();
   const pia3 = await player(server, "Pia", { key: pia.key });
   await sleep(2100);
   omar.send({ t: "directory", q: "pia" });
   assert.deepEqual((await omar.next((m) => m.t === "directory")).players, []);
   await pia3.close();
-  await Promise.all([nina.close(), omar.close()]);
+  await Promise.all([nina.close(), omar.close(), old.close()]);
 });
 
-test("whois: the auth of a player of your room, if they use the plugin and share the room", async (t) => {
+test("whois: only for players of the same room, about players who let the room find them", async (t) => {
   const server = await startServer();
   t.after(() => server.stop());
-  const room = (me) => ({ screen: "game", room: { name: "Sala", id: "rm7", players: 3, maxPlayers: 6, me } });
+  const room = (me, visible = true) => ({ screen: "game", room: { name: "Sala", id: "rm7", players: 4, maxPlayers: 6, me }, visible });
   const quin = await player(server, "Quin", { status: room(1) });
   const rita = await player(server, "Rita", { status: room(2) });
-  const sol = await player(server, "Sol", { status: { screen: "game", room: null } }); // does not share the room
+  const tom = await player(server, "Tom", { status: room(4, false) }); // aparecerEnSala off
+  const sol = await player(server, "Sol", { status: { screen: "game", room: { name: "Otra", id: "rm8", players: 2, maxPlayers: 4, me: 1 }, visible: true } });
 
   quin.send({ t: "whois", room: "rm7", id: 2 });
   assert.deepEqual(await quin.next((m) => m.t === "whois"), { t: "whois", room: "rm7", id: 2, auth: rita.auth, name: "Rita" });
   quin.send({ t: "whois", room: "rm7", id: 3 });
-  assert.equal((await quin.next((m) => m.t === "whois")).auth, null);
-  quin.send({ t: "whois", room: "other", id: 2 });
-  assert.equal((await quin.next((m) => m.t === "whois")).auth, null);
-  await Promise.all([quin.close(), rita.close(), sol.close()]);
+  assert.equal((await quin.next((m) => m.t === "whois")).auth, null, "nobody with that id");
+  quin.send({ t: "whois", room: "rm7", id: 4 });
+  assert.equal((await quin.next((m) => m.t === "whois")).auth, null, "Tom does not let the room find him");
+  sol.send({ t: "whois", room: "rm7", id: 2 });
+  assert.equal((await sol.next((m) => m.t === "whois")).auth, null, "Sol is not in that room");
+  quin.send({ t: "whois", room: "rm8", id: 1 });
+  assert.equal((await quin.next((m) => m.t === "whois")).auth, null, "nor is Quin in Sol's");
+  await Promise.all([quin.close(), rita.close(), tom.close(), sol.close()]);
 });

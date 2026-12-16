@@ -23,22 +23,21 @@ tienen que usar el mismo.
 - **Mensajes privados** entre amigos (hasta 300 caracteres): si tu amigo está conectado se le pasan
   sin guardarse; si no, se guardan (hasta 50) solo hasta que se conecta, y ahí se borran.
 
-Solo tus amigos (los que se aceptaron mutuamente) ven tu sala, tu estado y tu avatar. Quien te
-mandó una solicitud ve tu nick y tu avatar.
+**Lista pública** (opcional): solo aparecen los que la activan en el plugin (opción `listaPublica`,
+apagada por defecto; queda guardado en el servidor). Cualquier jugador conectado ve en ella su nick,
+avatar, si está conectado y su última conexión. La sala aparece ahí solo si además se activa
+`salaEnListaPublica` (y `compartirSala`). Las versiones anteriores del plugin nunca aparecen.
 
-**Lista pública**: todos los que usan el plugin aparecen en una lista que cualquier jugador
-conectado puede ver, con nick, avatar, si está conectado y su última conexión. Se puede salir con
-la opción `listaPublica` del plugin (queda guardado en el servidor). La sala aparece ahí solo si el
-plugin lo pide (opción `salaEnListaPublica`, que además necesita `compartirSala`); las versiones
-anteriores del plugin nunca la muestran.
+**Desde la sala**: con `aparecerEnSala` activado (necesita `compartirSala`), los otros jugadores
+**de tu misma sala** que tienen el plugin te ven en "En tu sala" con tu nick, tu auth público y tu
+avatar, para poder agregarte. También pueden mandarte una solicitud con clic derecho sobre tu nombre:
+el plugin manda tu número de jugador en la sala y el servidor les dice tu auth, solo si ellos están
+en esa misma sala y vos tenés `aparecerEnSala` activado (el host de la sala ya lo ve igual). Nadie de
+afuera de la sala lo ve.
 
-**Desde la sala**: si compartís tu sala, el plugin manda también tu número de jugador en ella, así
-otro jugador de esa sala que use el plugin puede mandarte una solicitud con clic derecho sobre tu
-nombre (el servidor le dice qué auth tiene ese jugador; el host de la sala ya lo ve igual). El código no guarda IPs ni historial de salas (Cloudflare, como cualquier hosting, puede llevar sus propios registros de acceso).
-Solo tus amigos (los que se aceptaron mutuamente) ven tu sala, tu estado y tu avatar. Con
-`aparecerEnSala` activado, los otros jugadores **de tu misma sala** que tienen el plugin ven tu nick,
-tu auth público y tu avatar, para poder agregarte; nadie de afuera de la sala lo ve. Quien te
-mandó una solicitud ve tu nick y tu avatar. El código no guarda IPs ni historial de salas (Cloudflare, como cualquier hosting, puede llevar sus propios registros de acceso).
+Solo tus amigos (los que se aceptaron mutuamente) ven tu sala, tu estado y tu avatar. Quien te mandó
+una solicitud ve tu nick y tu avatar. El código no guarda IPs ni historial de salas (Cloudflare, como
+cualquier hosting, puede llevar sus propios registros de acceso).
 
 ## Dos versiones, el mismo protocolo
 
